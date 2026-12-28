@@ -1,5 +1,22 @@
 # bf01 BSP 拉码与编译
 
+## BF01 rootfs 应用早启
+
+配合 `ipcamera_bf01` 的 rootfs 版本，`clean_rootfs.sh` 在打包时调用应用的
+`scripts/install-preview.sh`，将程序、`param_config.ini`、模型、动态库和辅助脚本放入只读 `/app`。
+必须先执行应用的 `make ipcamera install`，否则 rootfs 打包报错，不再静默漏装应用。
+`S09bf01` 在 `S10auto_mount` 挂载 DATA 前经 `S11bf01` 启动 `/app/auto.sh`；
+`early-started` 和监督器锁防止 S11/S99 重复启动。没有 `/app` 的旧镜像保留 DATA 入口。
+沿用提交 `3fe4c9b` 的内核内置模块和压缩配置，不调整分区或 DATA 挂载脚本。
+公共 SDK 的 `build/Makefile` 需应用该提交携带的 `0052` 补丁，spinand 才会按
+`CONFIG_ROOTFS_FORMAT_OPTIMIZATION=y` 生成 gzip rootfs；仅同步板级目录不够。
+
+应用开始运行及早期 IPC 不依赖 DATA，策略性拍录仍等待可写分区上的已保存 APP 参数；
+不会将配置写进只读 rootfs，也不会因 DATA 尚未挂载而按默认 AI 策略落盘。
+Wi-Fi 分支单独等待 DATA，rootfs 相机分支取消原先最多 8 秒的 Wi-Fi 服务等待。
+只需重新编译应用并打包 rootfs/升级镜像，本次无新增内核、小核、U-Boot 编译要求。
+实机启动耗时需单独冷启动验收；修改 `/mnt/data/ipcamera` 不会更新 `/app/ipcamera`。
+
 卓昊（zhuohao）bf01 项目 BSP。
 
 - 芯片/板型：**CV1815JA_BF01**（CV1815JA，ARM，SPI NAND 启动）

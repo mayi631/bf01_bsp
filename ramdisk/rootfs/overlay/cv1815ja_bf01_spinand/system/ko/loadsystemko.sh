@@ -1,4 +1,10 @@
 #!/bin/sh
+if { [ -r /app/bf01-boot-priority ] || [ -r /mnt/data/bf01-boot-priority ]; } && [ -x /system/ko/bf01-modules ]; then
+    exec /system/ko/bf01-modules core
+fi
+if { [ -r /app/bf01-boot-priority ] || [ -r /mnt/data/bf01-boot-priority ]; } && [ -x /mnt/system/ko/bf01-modules ]; then
+    exec /mnt/system/ko/bf01-modules core
+fi
 ${CVI_SHOPTS}
 #
 # Define kernel modules sequence

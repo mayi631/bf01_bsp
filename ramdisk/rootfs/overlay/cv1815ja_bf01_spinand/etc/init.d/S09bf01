@@ -1,0 +1,8 @@
+#!/bin/sh
+
+case "${1:-start}" in
+    start)
+        [ -x /app/ipcamera ] && [ -x /app/auto.sh ] || exit 0
+        exec /etc/init.d/S11bf01 start
+        ;;
+esac

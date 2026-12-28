@@ -75,6 +75,9 @@ for k in cv181x_sys cv181x_clock_cooling cvi_ipcm cv181x_tpu cv181x_ive cv181x_w
     rm -f $SYSTEM_DIR/mnt/system/ko/$k.ko
 done
 
+SDK_ROOT=$(cd -- "$(dirname -- "$(readlink -f -- "$0")")/../../../../../.." && pwd) || exit 1
+sh "$SDK_ROOT/ipcamera_bf01/scripts/install-preview.sh" "$SYSTEM_DIR" --boot off || exit 1
+
 du -sh $SYSTEM_DIR/* |sort -rh
 du -sh $SYSTEM_DIR/mnt/* |sort -rh
 du -sh $SYSTEM_DIR/mnt/system/* |sort -rh
