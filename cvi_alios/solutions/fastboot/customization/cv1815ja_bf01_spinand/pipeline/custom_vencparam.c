@@ -17,7 +17,7 @@ PARAM_CLASSDEFINE(PARAM_VENC_CHN_CFG_S,VENCCFG,CTX,VENC)[] = {
             .astChn[0] = {
                 .enModId = CVI_ID_VPSS,
                 .s32DevId = 0,
-                .s32ChnId = 0,
+                .s32ChnId = 1,
             },
             .astChn[1] = {
                 .enModId = CVI_ID_VENC,
@@ -71,7 +71,7 @@ PARAM_CLASSDEFINE(PARAM_VENC_CHN_CFG_S,VENCCFG,CTX,VENC)[] = {
             .astChn[0] = {
                 .enModId = CVI_ID_VPSS,
                 .s32DevId = 0,
-                .s32ChnId = 1,
+                .s32ChnId = 2,
             },
             .astChn[1] = {
                 .enModId = CVI_ID_VENC,
@@ -125,7 +125,7 @@ PARAM_CLASSDEFINE(PARAM_VENC_CHN_CFG_S,VENCCFG,CTX,VENC)[] = {
             .astChn[0] = {
                 .enModId = CVI_ID_VPSS,
                 .s32DevId = 0,
-                .s32ChnId = 2,
+                .s32ChnId = 0,
             },
             .astChn[1] = {
                 .enModId = CVI_ID_VENC,
@@ -133,8 +133,8 @@ PARAM_CLASSDEFINE(PARAM_VENC_CHN_CFG_S,VENCCFG,CTX,VENC)[] = {
                 .s32ChnId = 2,
             },
             .u8Profile = 0,
-            .u16Width = 640,
-            .u16Height = 360,
+            .u16Width = 2560,
+            .u16Height = 1440,
             .u8EsBufQueueEn = 1,
             .u16EnType = PT_H264,
             .u32BitStreamBufSize = 524288,

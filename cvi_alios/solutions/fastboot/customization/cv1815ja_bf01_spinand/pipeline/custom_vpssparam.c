@@ -12,8 +12,8 @@ PARAM_CLASSDEFINE(PARAM_VPSS_CHN_CFG_S,CHNCFG,GRP0,CHN)[] = {
     {
         .abChnEnable = 1,
         .stVpssChnAttr = {
-            .u32Width = 1920,
-            .u32Height = 1080,
+            .u32Width = 2560,
+            .u32Height = 1440,
             .enVideoFormat = VIDEO_FORMAT_LINEAR,
             .enPixelFormat = PIXEL_FORMAT_NV21,
             .stFrameRate = {
@@ -56,8 +56,8 @@ PARAM_CLASSDEFINE(PARAM_VPSS_CHN_CFG_S,CHNCFG,GRP0,CHN)[] = {
     {
         .abChnEnable = 1,
         .stVpssChnAttr = {
-            .u32Width = 1280,
-            .u32Height = 720,
+            .u32Width = 1920,
+            .u32Height = 1080,
             .enVideoFormat = VIDEO_FORMAT_LINEAR,
             .enPixelFormat = PIXEL_FORMAT_NV21,
             .stFrameRate = {
@@ -100,8 +100,8 @@ PARAM_CLASSDEFINE(PARAM_VPSS_CHN_CFG_S,CHNCFG,GRP0,CHN)[] = {
     {
         .abChnEnable = 1,
         .stVpssChnAttr = {
-            .u32Width = 640,
-            .u32Height = 360,
+            .u32Width = 1280,
+            .u32Height = 720,
             .enVideoFormat = VIDEO_FORMAT_LINEAR,
             .enPixelFormat = PIXEL_FORMAT_NV21,
             .stFrameRate = {
@@ -211,6 +211,12 @@ PARAM_CLASSDEFINE(PARAM_VPSS_CHN_CFG_S,CHNCFG,GRP2,CHN)[] = {
     },
 };
 
+#define BF01_CAPTURE_CROP { \
+    .bEnable = 1, \
+    .enCropCoordinate = VPSS_CROP_ABS_COOR, \
+    .stCropRect = {.s32X = 320, .s32Y = 0, .u32Width = 1920, .u32Height = 1440}, \
+}
+
 PARAM_CLASSDEFINE(PARAM_VPSS_GRP_CFG_S,GRPCFG,CTX,GRP)[] = {
     {
         .bEnable = 1,
@@ -221,22 +227,13 @@ PARAM_CLASSDEFINE(PARAM_VPSS_GRP_CFG_S,GRPCFG,CTX,GRP)[] = {
                 .s32DstFrameRate = -1,
             },
             .u8VpssDev = 1,
-            .u32MaxW = 1920,
+            .u32MaxW = 2560,
             .u32MaxH = 1440,
         },
         .VpssGrp = 0,
         .u8ChnCnt = 3,
         .pstChnCfg = PARAM_CLASS(CHNCFG,GRP0,CHN),
-        .stVpssGrpCropInfo = {
-            .bEnable = 1,
-            .enCropCoordinate = VPSS_CROP_ABS_COOR,
-            .stCropRect = {
-                .s32X = 0,
-                .s32Y = 180,
-                .u32Width = 1920,
-                .u32Height = 1080,
-            },
-        },
+        .stVpssGrpCropInfo.bEnable = 0,
         .bBindMode = 1,
         .astChn[0].enModId = CVI_ID_VI,
         .astChn[0].s32DevId = 0,
@@ -256,13 +253,13 @@ PARAM_CLASSDEFINE(PARAM_VPSS_GRP_CFG_S,GRPCFG,CTX,GRP)[] = {
                 .s32DstFrameRate = -1,
             },
             .u8VpssDev = 1,
-            .u32MaxW = 1920,
+            .u32MaxW = 2560,
             .u32MaxH = 1440,
         },
         .VpssGrp = 1,
         .u8ChnCnt = 2,
         .pstChnCfg = PARAM_CLASS(CHNCFG,GRP1,CHN),
-        .stVpssGrpCropInfo.bEnable = 0,
+        .stVpssGrpCropInfo = BF01_CAPTURE_CROP,
         .bBindMode = 0,
         .astChn[0] = {
             .enModId = CVI_ID_VI,
@@ -283,12 +280,13 @@ PARAM_CLASSDEFINE(PARAM_VPSS_GRP_CFG_S,GRPCFG,CTX,GRP)[] = {
             .enPixelFormat = PIXEL_FORMAT_NV21,
             .stFrameRate = {.s32SrcFrameRate = -1, .s32DstFrameRate = -1},
             .u8VpssDev = 0,
-            .u32MaxW = 1920,
+            .u32MaxW = 2560,
             .u32MaxH = 1440,
         },
         .VpssGrp = 2,
         .u8ChnCnt = 1,
         .pstChnCfg = PARAM_CLASS(CHNCFG,GRP2,CHN),
+        .stVpssGrpCropInfo = BF01_CAPTURE_CROP,
         .bBindMode = 1,
         .astChn[0] = {.enModId = CVI_ID_VI, .s32DevId = 0, .s32ChnId = 0},
         .astChn[1] = {.enModId = CVI_ID_VPSS, .s32DevId = 2, .s32ChnId = 0},
