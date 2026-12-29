@@ -320,8 +320,8 @@ done:
             error = EIO;
         }
     }
-    if (!error && index == 0)
-        error = APP_BootAiCapture(1, pts);
+    if (!error)
+        error = APP_BootAiCapture(index + 1, pts);
     if (error) {
         aos_ion_free(image);
         return error;

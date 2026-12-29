@@ -13,7 +13,16 @@
 #include "cvi_vpss.h"
 
 static pthread_mutex_t ai_mutex = PTHREAD_MUTEX_INITIALIZER;
-static unsigned char *ai_image;
+static unsigned char *ai_images[BF01_BURST_COUNT];
+
+static void release_images_locked(void)
+{
+    for (unsigned int index = 0; index < BF01_BURST_COUNT; index++) {
+        if (ai_images[index])
+            aos_ion_free(ai_images[index]);
+        ai_images[index] = NULL;
+    }
+}
 static uint32_t ai_started_ms;
 static struct bf01_ai_reply ai_status = {
     .magic = BF01_AI_MAGIC,
@@ -41,6 +50,8 @@ void APP_BootAiFail(int error)
     int rejected = 0;
     pthread_mutex_lock(&ai_mutex);
     if (ai_status.state == BF01_AI_WAITING || ai_status.state == BF01_AI_READY) {
+        if (ai_status.state == BF01_AI_WAITING)
+            release_images_locked();
         ai_status.state = BF01_AI_FAILED;
         ai_status.error = error ? error : EIO;
         rejected = 1;
@@ -70,7 +81,7 @@ static int ai_message(void *private_data, IPCM_ANON_MSG_S *message)
     pthread_mutex_lock(&ai_mutex);
     int error = 0;
     if (request.command == BF01_AI_ACCEPT) {
-        if (request.image_paddr != ai_status.image_paddr || !request.image_paddr ||
+        if (request.image_paddr != ai_status.frames[0].paddr || !request.image_paddr ||
             (ai_status.state != BF01_AI_PASSED &&
                 (uint32_t)aos_now_ms() - ai_started_ms >= BF01_AI_TIMEOUT_MS) ||
             (ai_status.state != BF01_AI_READY && ai_status.state != BF01_AI_PASSED)) {
@@ -85,8 +96,7 @@ static int ai_message(void *private_data, IPCM_ANON_MSG_S *message)
         error = EINVAL;
     }
     if (!error && request.command != BF01_AI_STATUS) {
-        aos_ion_free(ai_image);
-        ai_image = NULL;
+        release_images_locked();
     }
     *reply = ai_status;
     reply->sequence = request.sequence;
@@ -141,12 +151,14 @@ int APP_BootAiInit(void)
     return result;
 }
 
-int APP_BootAiCapture(int publish, uint64_t expected_pts)
+int APP_BootAiCapture(unsigned int number, uint64_t expected_pts)
 {
     VIDEO_FRAME_INFO_S frame = {0};
     int error = 0;
     unsigned char *image = NULL;
-    if (!publish) {
+    if (number > BF01_BURST_COUNT)
+        return EINVAL;
+    if (!number) {
         while (CVI_VPSS_GetChnFrame(1, 1, &frame, 0) == CVI_SUCCESS)
             if (CVI_VPSS_ReleaseChnFrame(1, 1, &frame) != CVI_SUCCESS)
                 return EIO;
@@ -158,7 +170,7 @@ int APP_BootAiCapture(int publish, uint64_t expected_pts)
         frame.stVFrame.enPixelFormat != PIXEL_FORMAT_RGB_888_PLANAR ||
         frame.stVFrame.u64PTS != expected_pts)
         error = EPROTO;
-    if (!error && publish && !APP_BootAiRejected()) {
+    if (!error && !APP_BootAiRejected()) {
         image = aos_ion_malloc(BF01_AI_IMAGE_SIZE);
         if (!image)
             error = ENOMEM;
@@ -182,19 +194,21 @@ int APP_BootAiCapture(int publish, uint64_t expected_pts)
     }
     if (CVI_VPSS_ReleaseChnFrame(1, 1, &frame) != CVI_SUCCESS)
         error = EIO;
-    if (publish && CVI_VPSS_DisableChn(1, 1) != CVI_SUCCESS)
+    if (number == BF01_BURST_COUNT && CVI_VPSS_DisableChn(1, 1) != CVI_SUCCESS)
         error = EIO;
     pthread_mutex_lock(&ai_mutex);
     if (!error && image && ai_status.state == BF01_AI_WAITING) {
-        ai_image = image;
+        unsigned int index = number - 1;
+        ai_images[index] = image;
         image = NULL;
-        ai_status.image_paddr = (uint32_t)(uintptr_t)ai_image;
+        ai_status.frames[index].paddr = (uint32_t)(uintptr_t)ai_images[index];
         ai_status.image_size = BF01_AI_IMAGE_SIZE;
-        ai_status.pts_low = (uint32_t)frame.stVFrame.u64PTS;
-        ai_status.pts_high = (uint32_t)(frame.stVFrame.u64PTS >> 32);
-        ai_status.state = BF01_AI_READY;
-        printf("[boot-ai] ready: VPSS(1,1) RGB planar 640x640 bytes=%u paddr=%#x pts=%llu\n",
-            ai_status.image_size, ai_status.image_paddr, (unsigned long long)frame.stVFrame.u64PTS);
+        ai_status.frames[index].pts_low = (uint32_t)expected_pts;
+        ai_status.frames[index].pts_high = (uint32_t)(expected_pts >> 32);
+        if (number == BF01_BURST_COUNT)
+            ai_status.state = BF01_AI_READY;
+        printf("[boot-ai] photo=%u RGB planar 640x640 paddr=%#x pts=%llu\n",
+            number, ai_status.frames[index].paddr, (unsigned long long)expected_pts);
     }
     pthread_mutex_unlock(&ai_mutex);
     aos_ion_free(image);
