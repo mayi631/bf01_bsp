@@ -1,0 +1,66 @@
+From: mayi <3363523343@qq.com>
+Date: Tue, 29 Dec 2026 19:27:45 +0800
+Subject: [PATCH] fix(build): include BF01 boot files in upgrade.zip
+
+Package fip.bin and ramboot.itb as extra files without changing the
+flash layout or replacing fip_spl.bin. Fail for missing BF01 inputs
+and replace the output only after packaging succeeds.
+
+---
+ common_functions.sh | 29 ++++++++++++++++++++---------
+ 1 file changed, 20 insertions(+), 9 deletions(-)
+
+diff --git a/common_functions.sh b/common_functions.sh
+index 64f0445..684e822 100644
+--- a/common_functions.sh
++++ b/common_functions.sh
+@@ -281,8 +281,19 @@ function copy_tools
+ 
+ function pack_upgrade
+ {(
+-  local TMPDIR
+-  TMPDIR=$(mktemp -d)
++  local TMPDIR image packager=mk_package.py
++  local -a board_files=()
++  if [[ ${PROJECT_FULLNAME:-} == cv1815ja_bf01_spinand ]]; then
++    for image in fip.bin ramboot.itb; do
++      if [[ ! -f "$OUTPUT_DIR/$image" || ! -s "$OUTPUT_DIR/$image" ]]; then
++        echo "pack_upgrade: missing or empty $OUTPUT_DIR/$image (run build_uboot and build_ramboot)" >&2
++        return 1
++      fi
++      board_files+=(-f "" "$OUTPUT_DIR/$image")
++    done
++  fi
++  TMPDIR=$(mktemp -d "$OUTPUT_DIR/.pack-upgrade.XXXXXXXX") || return 1
++  trap 'command rm -rf -- "$TMPDIR"' EXIT
+   local extra_files_args="-f utils $TOOLS_PATH/common/ota_tool/utils/cimg2raw"
+   if [[ $STORAGE_TYPE == "spinand" ]]; then
+     extra_files_args="$extra_files_args -f utils $TOOLS_PATH/common/ota_tool/utils/nandwrite"
+@@ -300,7 +311,7 @@ function pack_upgrade
+   # Generating default ota script.
+   # Customer can customize thils script. Beware the script should be utils/update-script.sh
+   if [[ $STORAGE_TYPE == "emmc" || $STORAGE_TYPE == "spinand" ]]; then
+-    python3 "$TOOLS_PATH"/common/ota_tool/gen_ota_script "$FLASH_PARTITION_XML" "$TMPDIR"
++    python3 "$TOOLS_PATH"/common/ota_tool/gen_ota_script "$FLASH_PARTITION_XML" "$TMPDIR" || return $?
+     extra_files_args="$extra_files_args -f utils $TMPDIR/update-script.sh"
+   # Customize example
+   # Rename original update-script.sh so we can invoke it later by our own wrapped one
+@@ -313,12 +324,12 @@ function pack_upgrade
+   do
+   extra_files_args="$extra_files_args -f utils $each"
+   done
+-if [ "$SUP_LARGE_PART_SIZE" = "y" ];then
+-  python3 "$IMGTOOL_PATH"/mk_package_lps.py "$FLASH_PARTITION_XML" "$OUTPUT_DIR" -o "$OUTPUT_DIR"/upgrade.zip $extra_files_args
+-else
+-  python3 "$IMGTOOL_PATH"/mk_package.py "$FLASH_PARTITION_XML" "$OUTPUT_DIR" -o "$OUTPUT_DIR"/upgrade.zip $extra_files_args
+-fi
+-  command rm -rf "$TMPDIR"
++  if [[ $SUP_LARGE_PART_SIZE == y ]]; then
++    packager=mk_package_lps.py
++  fi
++  python3 "$IMGTOOL_PATH/$packager" "$FLASH_PARTITION_XML" "$OUTPUT_DIR" \
++    -o "$TMPDIR/upgrade.zip" $extra_files_args "${board_files[@]}" || return $?
++  command mv -f "$TMPDIR/upgrade.zip" "$OUTPUT_DIR/upgrade.zip"
+ )}
+ 
+ function pack_prog_img

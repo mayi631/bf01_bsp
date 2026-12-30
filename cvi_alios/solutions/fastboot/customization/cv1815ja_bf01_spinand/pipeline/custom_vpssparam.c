@@ -155,7 +155,7 @@ PARAM_CLASSDEFINE(PARAM_VPSS_CHN_CFG_S,CHNCFG,GRP1,CHN)[] = {
                 .s32SrcFrameRate = 30,
                 .s32DstFrameRate = 30,
             },
-            .u32Depth = 1,
+            .u32Depth = 0,
             .stAspectRatio.enMode = ASPECT_RATIO_NONE,
         },
         .stVpssChnCropInfo = {
@@ -206,7 +206,7 @@ PARAM_CLASSDEFINE(PARAM_VPSS_CHN_CFG_S,CHNCFG,GRP2,CHN)[] = {
             .stAspectRatio.enMode = ASPECT_RATIO_NONE,
         },
         .u8VpssAttachEnable = 1,
-        .u8VpssAttachId = 6,
+        .u8VpssAttachId = 4,
         .u8Rotation = ROTATION_0,
     },
 };

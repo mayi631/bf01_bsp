@@ -1,0 +1,77 @@
+From: mayi <3363523343@qq.com>
+Date: Tue, 29 Dec 2026 17:44:45 +0800
+Subject: [PATCH] fix(sensor): guard GC4683 2K WDR short exposure
+
+Use the same 80-line guard for both 1440-line WDR modes. At 30 fps
+the old 2K limit left only eight lines before the next frame and VI
+stopped receiving events when AE reached 152 lines.
+
+---
+ components/cvi_sensor/gcore_gc4683/gc4683_cmos.c       |  5 +----
+ components/cvi_sensor/gcore_gc4683/gc4683_cmos_ex.h    | 10 ++++++----
+ components/cvi_sensor/gcore_gc4683/gc4683_cmos_param.h |  8 ++++----
+ 3 files changed, 11 insertions(+), 12 deletions(-)
+
+diff --git a/components/cvi_sensor/gcore_gc4683/gc4683_cmos.c b/components/cvi_sensor/gcore_gc4683/gc4683_cmos.c
+index be0de037..edbf915c 100644
+--- a/components/cvi_sensor/gcore_gc4683/gc4683_cmos.c
++++ b/components/cvi_sensor/gcore_gc4683/gc4683_cmos.c
+@@ -274,9 +274,7 @@ static CVI_S32 cmos_fps_set(VI_PIPE ViPipe, CVI_FLOAT f32Fps, AE_SENSOR_DEFAULT_
+ 
+ 	if (pstSnsState->enWDRMode == WDR_MODE_2To1_LINE) {
+ 		GC4683_STATE_S *pstState = GC4683_STATE_GET_CTX(ViPipe);
+-		pstState->u32Sexp_MAX = u32VMAX - 1440 - 8;
+-		if (pstSnsState->u8ImgMode == GC4683_MODE_1920X1440P30_WDR)
+-			pstState->u32Sexp_MAX -= GC4683_1920X1440P30_WDR_SEXP_GUARD;
++		pstState->u32Sexp_MAX = GC4683_1440P_WDR_SEXP_MAX(u32VMAX);
+ 	}
+ 
+ 	pstAeSnsDft->f32Fps = f32Fps;
+@@ -1434,4 +1432,3 @@ ISP_SNS_OBJ_S stSnsGc4683_Obj = {
+ 	.pfnExpAeCb             = cmos_init_ae_exp_function,
+ 	.pfnSnsProbe            = sensor_probe,
+ };
+-
+diff --git a/components/cvi_sensor/gcore_gc4683/gc4683_cmos_ex.h b/components/cvi_sensor/gcore_gc4683/gc4683_cmos_ex.h
+index 1acf35c1..c79aaa8f 100644
+--- a/components/cvi_sensor/gcore_gc4683/gc4683_cmos_ex.h
++++ b/components/cvi_sensor/gcore_gc4683/gc4683_cmos_ex.h
+@@ -96,11 +96,13 @@ typedef enum _GC4683_MODE_E {
+  * frame counters diverge, event thread times out forever). Reserve extra lines
+  * so the SEF always finishes >= (8 + GUARD) lines before the next frame.
+  */
+-#define GC4683_1920X1440P30_WDR_SEXP_GUARD 80U
+-#define GC4683_1920X1440P30_WDR_SEXP_MAX \
+-	(GC4683_1920X1440P30_WDR_VTS - 1440U - 8U - GC4683_1920X1440P30_WDR_SEXP_GUARD)
++#define GC4683_1440P_WDR_SEXP_GUARD 80U
++#define GC4683_1440P_WDR_SEXP_MAX(vts) ((vts) - 1440U - 8U - GC4683_1440P_WDR_SEXP_GUARD)
++#define GC4683_2560X1440P30_WDR_VTS 1600U
++#define GC4683_1920X1440P30_WDR_SEXP_MAX GC4683_1440P_WDR_SEXP_MAX(GC4683_1920X1440P30_WDR_VTS)
++#define GC4683_2560X1440P30_WDR_SEXP_MAX GC4683_1440P_WDR_SEXP_MAX(GC4683_2560X1440P30_WDR_VTS)
+ 
+-#if GC4683_1920X1440P30_WDR_VTS <= 1440U + 8U + GC4683_1920X1440P30_WDR_SEXP_GUARD || \
++#if GC4683_1920X1440P30_WDR_VTS <= 1440U + 8U + GC4683_1440P_WDR_SEXP_GUARD || \
+ 	GC4683_1920X1440P30_WDR_VTS > 16383U || \
+ 	GC4683_1920X1440P30_WDR_HTS == 0U || \
+ 	GC4683_1920X1440P30_WDR_HTS > 65535U
+diff --git a/components/cvi_sensor/gcore_gc4683/gc4683_cmos_param.h b/components/cvi_sensor/gcore_gc4683/gc4683_cmos_param.h
+index b08d57cd..637a9648 100644
+--- a/components/cvi_sensor/gcore_gc4683/gc4683_cmos_param.h
++++ b/components/cvi_sensor/gcore_gc4683/gc4683_cmos_param.h
+@@ -214,12 +214,12 @@ static const GC4683_MODE_S g_astGc4683_mode[GC4683_MODE_NUM] = {
+ 		.f32MaxFps = 30,
+ 		.f32MinFps = 1.37,
+ 		.u32HtsDef = 550,
+-		.u32VtsDef = 1600,
+-		.u16SexpMaxReg = 200,
++		.u32VtsDef = GC4683_2560X1440P30_WDR_VTS,
++		.u16SexpMaxReg = GC4683_2560X1440P30_WDR_SEXP_MAX,
+ 		.stExp[0] = {
+ 			.u16Min = 1,
+-			.u16Max = 160 -8, // VTS - u32Height -8
+-			.u16Def = 100,
++			.u16Max = GC4683_2560X1440P30_WDR_SEXP_MAX,
++			.u16Def = 64,
+ 			.u16Step = 1,
+ 		},
+ 		.stExp[1] = {

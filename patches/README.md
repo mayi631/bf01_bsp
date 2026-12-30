@@ -543,3 +543,11 @@ ipcamera 三路 RTSP 正常。
 启动标志、AI/拍录取消及首帧状态维护；不能仅更新 BSP 就宣称完整直播优化交付。
 本项不携带专用计时打印、测试程序或截图。构建和回归边界见
 `../docs/BF01_LIVE_WAKE_PRIORITY.md`。
+
+## 0059 BF01 升级包启动文件
+
+`0059-build--fix-bf01-pack-upgrade-boot-files.patch` 使 BF01 的 `pack_upgrade`
+在 ZIP 根目录附带 `fip.bin` 和 `ramboot.itb`，并记录到 `META/metadata.txt`。
+分区表仍指定 `fip_spl.bin`，不要拿 `fip.bin` 替换它。附件缺失或为空时打包失败，
+保留原包；可先运行 `build_uboot` 和 `build_ramboot` 生成附件。更新脚本后请重新
+加载 `build/envsetup_soc.sh` 并选板；已有的 `upgrade/` 目录需从新 ZIP 重新解压。

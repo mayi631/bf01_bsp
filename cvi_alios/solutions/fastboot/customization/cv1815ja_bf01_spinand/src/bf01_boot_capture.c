@@ -34,6 +34,17 @@ static struct bf01_burst_reply burst = {
 static unsigned char *burst_images[BF01_BURST_COUNT];
 static int burst_rejected;
 
+static void log_vi_status(void)
+{
+    VI_CHN_STATUS_S status = {0};
+    CVI_S32 result = CVI_VI_QueryChnStatus(BURST_VI_PIPE, BURST_VI_CHANNEL, &status);
+    if (result == CVI_SUCCESS)
+        printf("[boot-capture] VI status: interrupts=%u received=%u lost=%u vb_fail=%u\n",
+            status.u32IntCnt, status.u32RecvPic, status.u32LostFrame, status.u32VbFail);
+    else
+        printf("[boot-capture] VI QueryChnStatus failed: ret=%#x\n", (unsigned int)result);
+}
+
 static void discard_burst_locked(void)
 {
     for (unsigned int index = 0; index < BF01_BURST_COUNT; index++) {
@@ -129,6 +140,7 @@ static int prime_jpeg_input(void)
     if (result != CVI_SUCCESS) {
         printf("[boot-capture] prime VI GetChnFrame failed: ret=%#x elapsed_ms=%u\n",
             (unsigned int)result, (uint32_t)aos_now_ms() - started_ms);
+        log_vi_status();
         return EIO;
     }
     uint32_t captured_ms = (uint32_t)aos_now_ms();
@@ -175,6 +187,7 @@ static int capture_image(unsigned int index)
     if (result != CVI_SUCCESS) {
         printf("[boot-capture] VI GetChnFrame failed: pipe=%d channel=%d ret=%#x\n",
             BURST_VI_PIPE, BURST_VI_CHANNEL, (unsigned int)result);
+        log_vi_status();
         goto done;
     }
     frame_held = 1;
@@ -203,6 +216,12 @@ static int capture_image(unsigned int index)
     if (result != CVI_SUCCESS) {
         printf("[boot-capture] VPSS SendFrame failed: group=%d ret=%#x\n",
             BURST_VPSS_GROUP, (unsigned int)result);
+        goto done;
+    }
+    result = CVI_VI_ReleaseChnFrame(BURST_VI_PIPE, BURST_VI_CHANNEL, &frame);
+    frame_held = 0;
+    if (result != CVI_SUCCESS) {
+        printf("[boot-capture] VI ReleaseChnFrame failed: ret=%#x\n", (unsigned int)result);
         goto done;
     }
     operation_started_ms = aos_now_ms();
