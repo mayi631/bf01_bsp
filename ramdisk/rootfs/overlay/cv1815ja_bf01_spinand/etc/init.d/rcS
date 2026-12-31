@@ -22,6 +22,49 @@ boot_ms() {
     echo $(( _ks + _i * 1000 + _f ))
 }
 
+rootfs_disk=/sys/block/ubiblock0_0
+rootfs_queue=$rootfs_disk/queue/read_ahead_kb
+saved_readahead=
+
+rootfs_io_mark() {
+    read -r uptime rest < /proc/uptime || return 0
+    read -r reads merged sectors rest < "$rootfs_disk/stat" || sectors=unknown
+    echo "[app-startup] rootfs read_ahead_kb=$1 uptime=${uptime}s rootfs_read_sectors=$sectors" >> /run/bf01-data-startup.log || :
+}
+
+rootfs_cold_start() {
+    [ -x /app/ipcamera ] && [ -x /app/auto.sh ] && [ -r /app/bf01-boot-priority ] || return 0
+    [ -x /etc/init.d/S10auto_mount ] && [ -w "$rootfs_queue" ] || return 0
+    read -r rootfs_dev < "$rootfs_disk/dev" || return 0
+    while read -r mount_id parent device subdir target options details; do
+        [ "$target" = / ] && [ "$device" = "$rootfs_dev" ] || continue
+        case ",$options, $details" in
+            *,ro,*' - squashfs '*) ;;
+            *) return 0 ;;
+        esac
+        read -r original < "$rootfs_queue" || return 0
+        [ "$original" = 128 ] || return 0
+        saved_readahead=$original
+        if echo 0 > "$rootfs_queue"; then
+            rootfs_io_mark 0
+        else
+            saved_readahead=
+        fi
+        return 0
+    done < /proc/self/mountinfo
+}
+
+rootfs_restore() {
+    [ -n "$saved_readahead" ] || return 0
+    read -r current < "$rootfs_queue" || return 0
+    if [ "$current" = 0 ]; then
+        echo "$saved_readahead" > "$rootfs_queue" || return 0
+        rootfs_io_mark "$saved_readahead"
+    fi
+    saved_readahead=
+}
+
+trap rootfs_restore EXIT
 _rcs_t0=$(boot_ms)
 echo "rcS: enter at ${_rcs_t0}ms"
 echo "rcS: enter at ${_rcs_t0}ms" > /dev/kmsg
@@ -30,6 +73,7 @@ for i in /etc/init.d/S??* ;do
      [ ! -f "$i" ] && continue
 
      _t0=$(boot_ms)
+     [ "$i" != /etc/init.d/S09bf01 ] || rootfs_cold_start
      case "$i" in
 	*.sh)
 	    ( trap - INT QUIT TSTP; set start; . $i )
@@ -38,6 +82,7 @@ for i in /etc/init.d/S??* ;do
 	    $i start
 	    ;;
     esac
+     [ "$i" != /etc/init.d/S10auto_mount ] || rootfs_restore
      _t1=$(boot_ms)
      echo "rcS: $(basename $i) $(( _t1 - _t0 ))ms (at ${_t1}ms)"
      echo "rcS: $(basename $i) $(( _t1 - _t0 ))ms (at ${_t1}ms)" > /dev/kmsg

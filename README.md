@@ -7,6 +7,9 @@
 必须先执行应用的 `make ipcamera install`，否则 rootfs 打包报错，不再静默漏装应用。
 `S09bf01` 在 `S10auto_mount` 挂载 DATA 前经 `S11bf01` 启动 `/app/auto.sh`；
 `early-started` 和监督器锁防止 S11/S99 重复启动。没有 `/app` 的旧镜像保留 DATA 入口。
+`rcS` 仅在确认 `/` 是 `ubiblock0_0` 上的只读 SquashFS、预读为默认 128 KiB 且 `/app` 早启就绪时，
+在 S09 至 S10 期间暂时关闭通用预读，让 SquashFS 按压缩块填充页缓存。S10 返回或 rcS 退出时恢复，
+不覆盖其他流程已调整的非零值。检查 `/run/bf01-data-startup.log` 中的预读值、启动时间及根设备累计读取扇区数。
 沿用提交 `3fe4c9b` 的内核内置模块和压缩配置，不调整分区或 DATA 挂载脚本。
 公共 SDK 的 `build/Makefile` 需应用该提交携带的 `0052` 补丁，spinand 才会按
 `CONFIG_ROOTFS_FORMAT_OPTIMIZATION=y` 生成 gzip rootfs；仅同步板级目录不够。
