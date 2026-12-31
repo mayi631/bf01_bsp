@@ -551,3 +551,10 @@ ipcamera 三路 RTSP 正常。
 分区表仍指定 `fip_spl.bin`，不要拿 `fip.bin` 替换它。附件缺失或为空时打包失败，
 保留原包；可先运行 `build_uboot` 和 `build_ramboot` 生成附件。更新脚本后请重新
 加载 `build/envsetup_soc.sh` 并选板；已有的 `upgrade/` 目录需从新 ZIP 重新解压。
+
+## 0060 BF01 运行中 SDIO 失步恢复
+
+`0060-osdrv--fix-bf01-runtime-sdio-recovery.patch` 接续最新 0042、0045。
+已就绪后持续 CMD53 超时才触发总线恢复，拒绝旧会话句柄并重新等待 WSM；
+网络 watcher 在相同进程内重新打开设备。须配套应用端构建、打包 rootfs，
+同步更新 `atbm6461_wifi_sdio.ko`、`atbm_wifi_ctl`、启动脚本和协议服务。

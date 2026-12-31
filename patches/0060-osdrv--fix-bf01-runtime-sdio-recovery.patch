@@ -1,0 +1,520 @@
+Subject: [PATCH] fix(osdrv/wifi): recover BF01 SDIO after a module-only reset
+
+Apply after 0042 and 0045. Drain old control operations, invalidate stale
+handles, reinitialize the SDIO bus and wait for a new WSM handshake.
+
+diff --git a/extdrv/wireless/realtek/atbm6461/hal_apollo/apollo_sdio.c b/extdrv/wireless/realtek/atbm6461/hal_apollo/apollo_sdio.c
+--- a/extdrv/wireless/realtek/atbm6461/hal_apollo/apollo_sdio.c
++++ b/extdrv/wireless/realtek/atbm6461/hal_apollo/apollo_sdio.c
+@@ -124,6 +124,11 @@
+ 	unsigned int startup_attempts;
+ 	int startup_error;
+ 	bool startup_ready;
++	bool runtime_fault;
++	bool reset_pending;
++	unsigned int timeout_count;
++	unsigned long timeout_start;
++	unsigned int recoveries;
+ #endif
+ 	struct atbm_sdio_thread tx_thread;
+ 	struct atbm_sdio_thread rx_thread;
+@@ -180,12 +185,52 @@
+ 	.wtd_thread = NULL,
+ };
+ #ifdef ATBM_BF01_STARTUP_RETRY
+-static int atbm_bf01_startup_cancelled(struct sbus_priv *self)
++static int atbm_bf01_stopping(struct sbus_priv *self)
+ {
+ 	return atomic_read(&self->startup_stopping) ||
+ 		atomic_read(&g_wtd.wtd_term);
+ }
+ 
++static int atbm_bf01_startup_cancelled(struct sbus_priv *self)
++{
++	return atbm_bf01_stopping(self) || READ_ONCE(self->runtime_fault);
++}
++
++static void atbm_bf01_stop_work(struct sbus_priv *self)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&self->lock, flags);
++	atomic_set(&self->startup_stopping, 1);
++	spin_unlock_irqrestore(&self->lock, flags);
++	cancel_delayed_work_sync(&self->startup_work);
++}
++
++static void atbm_bf01_cmd53_result(struct sbus_priv *self, int status)
++{
++	unsigned long flags;
++
++	if (!smp_load_acquire(&self->startup_ready) || atbm_bf01_startup_cancelled(self))
++		return;
++	if (status != -ETIMEDOUT) {
++		self->timeout_count = 0;
++		return;
++	}
++	if (!self->timeout_count++)
++		self->timeout_start = jiffies;
++	if (self->timeout_count < 8 || time_before(jiffies, self->timeout_start + HZ))
++		return;
++	spin_lock_irqsave(&self->lock, flags);
++	if (!atbm_bf01_startup_cancelled(self)) {
++		WRITE_ONCE(self->runtime_fault, true);
++		WRITE_ONCE(self->startup_error, status);
++		pr_err(ATBM_TAG "BF01 runtime SDIO fault: CMD53 timeouts=%u elapsed_ms=%u\n",
++			self->timeout_count, jiffies_to_msecs(jiffies - self->timeout_start));
++		queue_delayed_work(system_long_wq, &self->startup_work, 0);
++	}
++	spin_unlock_irqrestore(&self->lock, flags);
++}
++
+ static int atbm_bf01_startup_status(struct sbus_priv *self)
+ {
+ 	int status;
+@@ -808,6 +853,9 @@
+ 	}
+ 	ret = sdio_memcpy_fromio(self->func, dst, addr, count);
+ #ifdef ATBM_BF01_STARTUP_RETRY
++	atbm_bf01_cmd53_result(self, ret);
++	if (ret && READ_ONCE(self->runtime_fault))
++		return -ESHUTDOWN;
+ 	if (ret < 0 && !READ_ONCE(self->core->wsm_caps.firmwareReady))
+ 		atbm_bf01_startup_abort(self, ret);
+ #endif
+@@ -834,6 +882,9 @@
+ 	}
+ 	ret = sdio_memcpy_toio(self->func, addr, (void *)src, count);
+ #ifdef ATBM_BF01_STARTUP_RETRY
++	atbm_bf01_cmd53_result(self, ret);
++	if (ret && READ_ONCE(self->runtime_fault))
++		return -ESHUTDOWN;
+ 	if (ret < 0 && !READ_ONCE(self->core->wsm_caps.firmwareReady))
+ 		atbm_bf01_startup_abort(self, ret);
+ #endif
+@@ -1444,16 +1495,18 @@
+ 	if (!self)
+ 		return -ENODEV;
+ 	status = READ_ONCE(self->startup_error);
+-	if (atbm_bf01_startup_cancelled(self))
++	if (atbm_bf01_stopping(self))
+ 		state = "stopped";
++	else if (READ_ONCE(self->runtime_fault))
++		state = "recovering";
+ 	else if (smp_load_acquire(&self->startup_ready))
+ 		state = "ready";
+ 	else if (status == -EINPROGRESS)
+ 		state = "handshaking";
+ 	else
+ 		state = "retry";
+-	return scnprintf(buffer, PAGE_SIZE, "%s attempt=%u error=%d\n", state,
+-		READ_ONCE(self->startup_attempts), status);
++	return scnprintf(buffer, PAGE_SIZE, "%s attempt=%u error=%d recoveries=%u\n", state,
++		READ_ONCE(self->startup_attempts), status, READ_ONCE(self->recoveries));
+ }
+ static ssize_t bf01_startup_state_store(struct device *dev,
+ 		struct device_attribute *attribute, const char *buffer, size_t count)
+@@ -1464,8 +1517,7 @@
+ 		return -EINVAL;
+ 	if (!self)
+ 		return -ENODEV;
+-	atomic_set(&self->startup_stopping, 1);
+-	cancel_delayed_work_sync(&self->startup_work);
++	atbm_bf01_stop_work(self);
+ 	if (self->core) {
+ 		WRITE_ONCE(self->core->close_driver, 1);
+ 		WRITE_ONCE(self->core->bh_error, 1);
+@@ -1482,6 +1534,12 @@
+ 	u8 bus_interface, expected_width, enabled, ready;
+ 	int status;
+ 
++	if (self->reset_pending) {
++		status = sdio_reset_comm(func->card);
++		if (status)
++			return status;
++		self->reset_pending = false;
++	}
+ 	sdio_claim_host(func);
+ 	bus_interface = sdio_f0_readb(func, SDIO_CCCR_IF, &status);
+ 	sdio_release_host(func);
+@@ -1528,8 +1586,26 @@
+ 	unsigned int attempt;
+ 	int status;
+ 
+-	if (atbm_bf01_startup_cancelled(self) ||
+-	    smp_load_acquire(&self->startup_ready))
++	if (atbm_bf01_stopping(self))
++		return;
++	if (READ_ONCE(self->runtime_fault)) {
++		atomic_set(&g_wtd.wtd_probe, 0);
++		smp_store_release(&self->startup_ready, false);
++		atbm_sdio_release_err_cmd(self->core);
++		atbm_bf01_session_offline();
++		WRITE_ONCE(self->core->close_driver, 1);
++		WRITE_ONCE(self->core->bh_error, 1);
++		atbm_core_release(self->core);
++		self->core = NULL;
++		atbm_bf01_clear_queues();
++		self->timeout_count = 0;
++		self->reset_pending = true;
++		WRITE_ONCE(self->recoveries, self->recoveries + 1);
++		WRITE_ONCE(self->runtime_fault, false);
++		pr_info(ATBM_TAG "BF01 runtime SDIO recovery=%u: old session drained, reinitializing bus\n",
++			self->recoveries);
++	}
++	if (atbm_bf01_stopping(self) || smp_load_acquire(&self->startup_ready))
+ 		return;
+ 	attempt = READ_ONCE(self->startup_attempts) + 1;
+ 	WRITE_ONCE(self->startup_attempts, attempt);
+@@ -1547,6 +1623,7 @@
+ 		status = -ESHUTDOWN;
+ 	WRITE_ONCE(self->startup_error, status);
+ 	if (!status) {
++		atbm_bf01_session_online();
+ 		smp_store_release(&self->startup_ready, true);
+ 		atomic_set(&g_wtd.wtd_probe, 1);
+ 		pr_info(ATBM_TAG "BF01 handshake ready: attempt=%u; wlan0 and control backend available\n", attempt);
+@@ -1692,10 +1769,11 @@
+ 	#endif
+ 	if (self) {
+ #ifdef ATBM_BF01_STARTUP_RETRY
+-		atomic_set(&self->startup_stopping, 1);
+ 		device_remove_file(&func->dev, &dev_attr_bf01_startup_state);
+-		cancel_delayed_work_sync(&self->startup_work);
++		atbm_bf01_stop_work(self);
+ 		if (self->core) {
++			atbm_sdio_release_err_cmd(self->core);
++			atbm_bf01_session_offline();
+ 			WRITE_ONCE(self->core->close_driver, 1);
+ 			WRITE_ONCE(self->core->bh_error, 1);
+ 		}
+diff --git a/extdrv/wireless/realtek/atbm6461/hal_apollo/atbm_ioctl.c b/extdrv/wireless/realtek/atbm6461/hal_apollo/atbm_ioctl.c
+--- a/extdrv/wireless/realtek/atbm6461/hal_apollo/atbm_ioctl.c
++++ b/extdrv/wireless/realtek/atbm6461/hal_apollo/atbm_ioctl.c
+@@ -77,6 +77,9 @@
+ }
+ 
+ struct atbm_info {
++#ifdef ATBM_BF01_STARTUP_RETRY
++	unsigned long generation;
++#endif
+ 	dev_t devid;
+ 	struct cdev *my_cdev;
+ 	struct class *my_class;
+@@ -99,6 +102,11 @@
+ };
+ 
+ struct atbm_info atbm_info;
++#ifdef ATBM_BF01_STARTUP_RETRY
++DECLARE_RWSEM(bf01_session_lock);
++static unsigned long bf01_generation;
++static bool bf01_online;
++#endif
+ 
+ static struct fasync_struct *connect_async;
+ static spinlock_t s_status_queue_lock;
+@@ -2271,6 +2279,23 @@
+ 
+ static int atbm_ioctl_open(struct inode *inode, struct file *filp)
+ {
++#ifdef ATBM_BF01_STARTUP_RETRY
++	struct atbm_info *session;
++
++	down_read(&bf01_session_lock);
++	if (!bf01_online) {
++		up_read(&bf01_session_lock);
++		return -ENODEV;
++	}
++	session = atbm_kzalloc(sizeof(*session), GFP_KERNEL);
++	if (session) {
++		session->generation = bf01_generation;
++		session->hw_priv = atbm_hw_priv_dereference();
++		filp->private_data = session;
++	}
++	up_read(&bf01_session_lock);
++	return session ? 0 : -ENOMEM;
++#else
+ 	int time_cnt = 100;
+ 	struct atbm_common *hw_priv = NULL;
+ 
+@@ -2296,11 +2321,15 @@
+ 	filp->private_data = &atbm_info;
+ 	printk("atbm_ioctl_open cost time: %d ms\n", 10*(100-time_cnt));
+ 	return 0;
++#endif
+ }
+ 
+ static int atbm_ioctl_release(struct inode *inode, struct file *filp)
+ {
+ 	atbm_ioctl_fasync(-1, filp, 0);
++#ifdef ATBM_BF01_STARTUP_RETRY
++	atbm_kfree(filp->private_data);
++#endif
+ 	filp->private_data = NULL;
+ 	return 0;
+ }
+@@ -2362,12 +2391,81 @@
+ 	return sizeof(struct status_async);
+ }
+ 
++#ifdef ATBM_BF01_STARTUP_RETRY
++void atbm_bf01_session_offline(void)
++{
++	down_write(&bf01_session_lock);
++	bf01_online = false;
++	if (timer_info.workqueue) {
++		atbm_del_timer_sync(&timer_info.timer);
++		cancel_work_sync(&timer_info.work);
++		timer_info.scan_state.scan_state = 0;
++	}
++	if (check_alive_info.is_start) {
++		atbm_del_timer_sync(&check_alive_info.timer);
++		cancel_work_sync(&check_alive_info.work);
++		check_alive_info.is_start = 0;
++	}
++	atbm_hw_priv_assign_pointer(NULL);
++	WRITE_ONCE(hw_net_cfg_ok, 0);
++	up_write(&bf01_session_lock);
++}
++
++void atbm_bf01_session_online(void)
++{
++	down_write(&bf01_session_lock);
++	bf01_generation++;
++	bf01_online = true;
++	up_write(&bf01_session_lock);
++}
++
++static bool bf01_session_current(struct file *filp)
++{
++	struct atbm_info *session = filp->private_data;
++
++	return bf01_online && session->generation == bf01_generation;
++}
++
++static long bf01_session_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
++{
++	long ret = -ENODEV;
++
++	down_read(&bf01_session_lock);
++	if (bf01_session_current(filp)) {
++		struct atbm_info *session = filp->private_data;
++		struct atbm_common *hw_priv = session->hw_priv;
++
++		ret = atbm_unlocked_ioctl(filp, cmd, arg);
++		if (ret && hw_priv->sbus_ops->startup_cancelled(hw_priv->sbus_priv))
++			ret = -ENODEV;
++	}
++	up_read(&bf01_session_lock);
++	return ret;
++}
++
++static ssize_t bf01_session_read(struct file *filp, char __user *buff, size_t len, loff_t *off)
++{
++	ssize_t ret = -ENODEV;
++
++	down_read(&bf01_session_lock);
++	if (bf01_session_current(filp))
++		ret = atbm_ioctl_read(filp, buff, len, off);
++	up_read(&bf01_session_lock);
++	return ret;
++}
++#endif
++
+ static struct file_operations atbm_ioctl_fops = {
+     .owner = THIS_MODULE,
+     .open = atbm_ioctl_open,
+     .release = atbm_ioctl_release,
++#ifdef ATBM_BF01_STARTUP_RETRY
++    .read = bf01_session_read,
++    .unlocked_ioctl = bf01_session_ioctl,
++#else
+     .read = atbm_ioctl_read,
+     .unlocked_ioctl = atbm_unlocked_ioctl,
++#endif
+     .fasync = atbm_ioctl_fasync,
+ };
+ 
+@@ -2392,13 +2490,12 @@
+ 	return 0;
+ }
+ 
+-void atbm_ioctl_free(void)
++void atbm_bf01_clear_queues(void)
+ {
+-	device_destroy(atbm_info.my_class, atbm_info.devid);
+-	class_destroy(atbm_info.my_class);
+-	cdev_del(atbm_info.my_cdev);
+-	unregister_chrdev_region(atbm_info.devid, 1);
+-	memset(&atbm_info, 0, sizeof(struct atbm_info));
++	spin_lock_bh(&bf01_host_lock);
++	bf01_host_head = 0;
++	bf01_host_count = 0;
++	spin_unlock_bh(&bf01_host_lock);
+ 
+ 	spin_lock_bh(&s_status_queue_lock);
+ 	while (!list_empty(&s_status_head)) {
+@@ -2411,4 +2508,14 @@
+ 	}
+ 	spin_unlock_bh(&s_status_queue_lock);
+ }
++
++void atbm_ioctl_free(void)
++{
++	device_destroy(atbm_info.my_class, atbm_info.devid);
++	class_destroy(atbm_info.my_class);
++	cdev_del(atbm_info.my_cdev);
++	unregister_chrdev_region(atbm_info.devid, 1);
++	memset(&atbm_info, 0, sizeof(struct atbm_info));
++	atbm_bf01_clear_queues();
++}
+ #endif
+diff --git a/extdrv/wireless/realtek/atbm6461/hal_apollo/atbm_ioctl.h b/extdrv/wireless/realtek/atbm6461/hal_apollo/atbm_ioctl.h
+--- a/extdrv/wireless/realtek/atbm6461/hal_apollo/atbm_ioctl.h
++++ b/extdrv/wireless/realtek/atbm6461/hal_apollo/atbm_ioctl.h
+@@ -86,7 +86,12 @@
+ 
+ int atbm_ioctl_add(void);
+ void atbm_ioctl_free(void);
++#ifdef ATBM_BF01_STARTUP_RETRY
++extern struct rw_semaphore bf01_session_lock;
++void atbm_bf01_session_offline(void);
++void atbm_bf01_session_online(void);
++void atbm_bf01_clear_queues(void);
++#endif
+ 
+ #endif /* ATBM_IOCTL_H */
+ 
+-
+diff --git a/extdrv/wireless/realtek/atbm6461/hal_apollo/module_fs.c b/extdrv/wireless/realtek/atbm6461/hal_apollo/module_fs.c
+--- a/extdrv/wireless/realtek/atbm6461/hal_apollo/module_fs.c
++++ b/extdrv/wireless/realtek/atbm6461/hal_apollo/module_fs.c
+@@ -10,6 +10,9 @@
+ #include "hwio.h"
+ #include "wsm.h"
+ #include "sbus.h"
++#ifdef ATBM_BF01_STARTUP_RETRY
++#include "atbm_ioctl.h"
++#endif
+ #include "iface.h"
+ #include "module_fs.h"
+ #include "svn_version.h"
+@@ -1450,6 +1453,9 @@
+ 	struct atbm_common *hw_priv = NULL;
+ 	
+ 	atbm_show_init(&sys_show,buf);
++#ifdef ATBM_BF01_STARTUP_RETRY
++	down_read(&bf01_session_lock);
++#endif
+ 	
+ 	atbm_module_muxlock();
+ 	if(atbm_hw_priv_dereference() == NULL){
+@@ -1463,6 +1469,9 @@
+ 	atbm_module_driver_caps_show(&sys_show,hw_priv);
+ exit:
+ 	atbm_module_muxunlock();
++#ifdef ATBM_BF01_STARTUP_RETRY
++	up_read(&bf01_session_lock);
++#endif
+ 
+ 	return sys_show.show_count;
+ }
+diff --git a/extdrv/wireless/realtek/atbm6461/tools/wifi_ctl.c b/extdrv/wireless/realtek/atbm6461/tools/wifi_ctl.c
+--- a/extdrv/wireless/realtek/atbm6461/tools/wifi_ctl.c
++++ b/extdrv/wireless/realtek/atbm6461/tools/wifi_ctl.c
+@@ -296,24 +296,13 @@
+ 	}
+ }
+ 
+-static int watch_network(int device_fd)
++static int watch_session(int device_fd)
+ {
+-	struct sigaction action;
+ 	struct status_info current_status;
+ 	struct timespec delay = {1, 0};
+-	int lock_fd;
+ 	int flags;
+ 	FILE *ready;
+ 
+-	lock_fd = open(RUN_DIR "/watch.lock", O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+-	if (lock_fd < 0 || flock(lock_fd, LOCK_EX | LOCK_NB) != 0)
+-		return -1;
+-	memset(&action, 0, sizeof(action));
+-	action.sa_handler = handle_signal;
+-	sigemptyset(&action.sa_mask);
+-	sigaction(SIGIO, &action, NULL);
+-	sigaction(SIGTERM, &action, NULL);
+-	sigaction(SIGINT, &action, NULL);
+ 	flags = fcntl(device_fd, F_GETFL);
+ 	if (flags < 0 || fcntl(device_fd, F_SETOWN, getpid()) != 0 ||
+ 		fcntl(device_fd, F_SETFL, flags | FASYNC) != 0)
+@@ -330,16 +319,57 @@
+ 			event_pending = 0;
+ 			drain_events(device_fd);
+ 		}
+-		if (get_status(device_fd, &current_status) == 0 && sync_network(&current_status) != 0)
+-			perror("synchronize Linux Wi-Fi network");
++		if (get_status(device_fd, &current_status) == 0) {
++			if (sync_network(&current_status) != 0)
++				perror("synchronize Linux Wi-Fi network");
++		} else if (errno == ENODEV || errno == ENXIO) {
++			break;
++		}
+ 		nanosleep(&delay, NULL);
+ 	}
+ 	clear_network();
+ 	unlink(RUN_DIR "/watcher.ready");
+-	close(lock_fd);
+ 	return 0;
+ }
+ 
++static int watch_network(int device_fd)
++{
++	struct sigaction action;
++	int lock_fd;
++	int result = -1;
++
++	lock_fd = open(RUN_DIR "/watch.lock", O_CREAT | O_RDWR | O_CLOEXEC, 0600);
++	if (lock_fd < 0 || flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
++		close(device_fd);
++		if (lock_fd >= 0)
++			close(lock_fd);
++		return -1;
++	}
++	memset(&action, 0, sizeof(action));
++	action.sa_handler = handle_signal;
++	sigemptyset(&action.sa_mask);
++	sigaction(SIGIO, &action, NULL);
++	sigaction(SIGTERM, &action, NULL);
++	sigaction(SIGINT, &action, NULL);
++	for (;;) {
++		result = watch_session(device_fd);
++		close(device_fd);
++		if (result || stopping)
++			break;
++		puts("SDIO session expired; waiting for a new handshake");
++		do {
++			usleep(200000);
++			if (stopping)
++				break;
++			device_fd = open("/dev/atbm_ioctl", O_RDWR | O_CLOEXEC);
++		} while (device_fd < 0);
++		if (device_fd < 0)
++			break;
++	}
++	close(lock_fd);
++	return result;
++}
++
+ static int scan_networks(int device_fd)
+ {
+ 	struct scan_result results;
+@@ -499,7 +529,7 @@
+ 		return 1;
+ 	}
+ 	if (argc == 2 && !strcmp(argv[1], "watch"))
+-		result = watch_network(device_fd);
++		return watch_network(device_fd) == 0 ? 0 : 1;
+ 	else if (argc == 2 && !strcmp(argv[1], "status"))
+ 		result = print_status(device_fd);
+ 	else if (argc == 2 && !strcmp(argv[1], "scan"))
